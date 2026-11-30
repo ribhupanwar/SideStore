@@ -70,8 +70,17 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
             do {
                 let watchPlan = try WatchSigningPreflight.plan(iphoneApp: targetAppBundle.fileURL, finalPhoneID: finalBundleIdentifier)
                 self.debugLog("[WatchSigningPreflight] Found \(watchPlan.count) Watch bundle(s). Separate watchOS profiles and nested signing are still required.")
+                // The current signing pipeline provisions only the iOS app and its
+                // iOS extensions. Letting the install continue produces an IPA
+                // with stale WKCompanionAppBundleIdentifier and unsigned or
+                // incorrectly provisioned Watch code. A green IPA build is not
+                // evidence that watchOS installation can succeed.
+                if !watchPlan.isEmpty {
+                    throw OperationError.invalidApp(reason: "This IPA contains an Apple Watch companion, but SideStore does not yet support obtaining watchOS provisioning profiles and signing nested Watch apps. Installation was stopped before producing an invalid Watch app. Use an iPhone-only IPA until full watchOS provisioning is implemented.")
+                }
             } catch {
                 self.debugLog("[WatchSigningPreflight] Unsupported or invalid Watch bundle graph: \(error.localizedDescription)")
+                throw error
             }
         }
 
