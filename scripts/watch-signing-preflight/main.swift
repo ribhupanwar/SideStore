@@ -11,7 +11,7 @@ let fm = FileManager.default
 let testRoot = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 defer { try? fm.removeItem(at: testRoot) }
 
-func createBundle(_ url: URL, plist: [String: Any]) throws {
+func createBundle(_ url: URL, _ plist: [String: Any]) throws {
     try fm.createDirectory(at: url, withIntermediateDirectories: true)
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
     try data.write(to: url.appendingPathComponent("Info.plist"))
