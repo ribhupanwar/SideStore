@@ -45,3 +45,33 @@ require(WatchSigningPreflight.healthKitMissing(requested: true, granted: nil), "
 require(WatchSigningPreflight.healthKitMissing(requested: true, granted: false), "denied grant")
 require(!WatchSigningPreflight.healthKitMissing(requested: false, granted: nil), "not requested")
 print("PASS: 10 Watch graph and HealthKit policy checks")
+
+
+let strapPhone = root.appendingPathComponent("Strap.app")
+let strapWatch = strapPhone.appendingPathComponent("Watch/StrapWatch.app")
+let originalWatch: [String: Any] = [
+    "CFBundleIdentifier": "com.ribhupanwar.strap.watchkitapp",
+    "WKCompanionAppBundleIdentifier": "com.ribhupanwar.strap",
+    "NSHealthShareUsageDescription": "Read workout data",
+    "NSHealthUpdateUsageDescription": "Save workout data"
+]
+try write(strapPhone, ["CFBundleIdentifier": "com.ribhupanwar.strap"])
+try write(strapWatch, originalWatch)
+let strapPlan = try WatchSigningPreflight.plan(iphoneApp: strapPhone, finalPhoneID: "com.ribhupanwar.strap.EXAMPLETEAM")
+require(strapPlan.count == 1, "STRAP watch plan")
+let entry = strapPlan[0]
+let rewritten = try WatchSigningPreflight.rewrittenInfo(originalWatch, entry: entry, profileBundleID: entry.targetID)
+require(rewritten["CFBundleIdentifier"] as? String == "com.ribhupanwar.strap.EXAMPLETEAM.watchkitapp", "Watch prefix correction")
+require(rewritten["WKCompanionAppBundleIdentifier"] as? String == "com.ribhupanwar.strap.EXAMPLETEAM", "Companion correction")
+require(rewritten["NSHealthShareUsageDescription"] as? String == originalWatch["NSHealthShareUsageDescription"] as? String, "Health usage string unchanged")
+require(rewritten["NSHealthUpdateUsageDescription"] as? String == originalWatch["NSHealthUpdateUsageDescription"] as? String, "Health write usage string unchanged")
+do {
+    _ = try WatchSigningPreflight.rewrittenInfo(originalWatch, entry: entry, profileBundleID: "com.ribhupanwar.strap.EXAMPLETEAM")
+    fatalError("Expected rejection of phone-only profile")
+} catch WatchSigningPreflight.Failure.invalidReference { }
+let legacyOriginal: [String: Any] = ["CFBundleIdentifier": legacy[1].originalID, "NSExtension": ["NSExtensionAttributes": ["WKAppBundleIdentifier": legacy[0].originalID, "Other": "preserve"]]]
+let legacyRewritten = try WatchSigningPreflight.rewrittenInfo(legacyOriginal, entry: legacy[1], profileBundleID: legacy[1].targetID)
+let attrs = (legacyRewritten["NSExtension"] as? [String: Any])?["NSExtensionAttributes"] as? [String: Any]
+require(attrs?["WKAppBundleIdentifier"] as? String == legacy[0].targetID, "legacy Watch reference rewritten")
+require(attrs?["Other"] as? String == "preserve", "unrelated extension key preserved")
+print("PASS: profile-matched Watch plist transformations and HealthKit usage-string preservation")

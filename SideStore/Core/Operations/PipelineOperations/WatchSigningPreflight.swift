@@ -71,6 +71,41 @@ enum WatchSigningPreflight {
         return entries
     }
 
+
+    /// Prepare a plist in memory only after a matching Apple-issued profile has
+    /// been obtained by the caller. This does not sign or install the bundle.
+    /// Keep all unrelated keys (including usage strings) unchanged.
+    static func rewrittenInfo(_ original: [String: Any], entry: Entry,
+                              profileBundleID: String) throws -> [String: Any] {
+        guard profileBundleID == entry.targetID else {
+            throw Failure.invalidReference("Watch provisioning profile does not match " + entry.targetID)
+        }
+        guard try id(original, entry.relativePath) == entry.originalID else {
+            throw Failure.invalidReference(entry.relativePath)
+        }
+        var result = original
+        result["CFBundleIdentifier"] = entry.targetID
+        if let companion = entry.companionID {
+            guard original["WKCompanionAppBundleIdentifier"] is String,
+                  entry.targetID.hasPrefix(companion + ".") else {
+                throw Failure.invalidReference(entry.relativePath)
+            }
+            result["WKCompanionAppBundleIdentifier"] = companion
+        }
+        if let watchApp = entry.watchAppID {
+            guard var ext = original["NSExtension"] as? [String: Any],
+                  var attrs = ext["NSExtensionAttributes"] as? [String: Any],
+                  attrs["WKAppBundleIdentifier"] is String,
+                  entry.targetID.hasPrefix(watchApp + ".") else {
+                throw Failure.invalidReference(entry.relativePath)
+            }
+            attrs["WKAppBundleIdentifier"] = watchApp
+            ext["NSExtensionAttributes"] = attrs
+            result["NSExtension"] = ext
+        }
+        return result
+    }
+
     /// Only an Apple-issued profile may authorize HealthKit. Never fabricate
     /// a capability or assume it from the requested app entitlement.
     static func healthKitMissing(requested: Any?, granted: Any?) -> Bool {
