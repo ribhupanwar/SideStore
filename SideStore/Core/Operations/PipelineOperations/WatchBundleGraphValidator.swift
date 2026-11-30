@@ -318,6 +318,3 @@ public enum WatchBundleGraphValidator {
         (requested as? Bool) == true && (granted as? Bool) != true
     }
 }
-
-/// Compatibility alias preserving the original interface while exposing the full validator.
-public typealias WatchSigningPreflight = WatchBundleGraphValidator
