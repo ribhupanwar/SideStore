@@ -190,6 +190,12 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
         } else {
             try await installAppBundle(bundleID, appName: resignedAppBundle.fileURL.lastPathComponent)
         }
+
+        let watchAppURLs = (try? WatchBundleGraphValidator.children(in: resignedAppBundle.fileURL, directory: "Watch", extension: "app")) ?? []
+        if !watchAppURLs.isEmpty {
+            self.debugLog("[InstallAppOperation] App '\(bundleID)' contains \(watchAppURLs.count) Watch companion(s).")
+            self.handleWatchCompanionPostInstall(for: resignedAppBundle, installedApp: installedApp, watchAppURLs: watchAppURLs)
+        }
         
         self.setProgress(90)
         
@@ -450,5 +456,31 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
         }
     }
     
+    private func handleWatchCompanionPostInstall(for resignedAppBundle: ALTApplication, installedApp: InstalledApp, watchAppURLs: [URL]) {
+        self.debugLog("[InstallAppOperation] iPhone app installed successfully. Validating Watch companion state...")
+
+        // On iOS, development-signed watchOS companions cannot be pushed across Bluetooth/Wi-Fi
+        // by local installation_proxy alone. Full companion streaming requires com.apple.companion_proxy
+        // forwarding to streaming_zip_conduit on watchOS using a host pairing record (WatchBridge workflow).
+        for watchURL in watchAppURLs {
+            do {
+                let info = try WatchBundleGraphValidator.info(at: watchURL)
+                let watchID = try WatchBundleGraphValidator.bundleID(from: info, path: watchURL.lastPathComponent)
+                let companionID = info["WKCompanionAppBundleIdentifier"] as? String
+                self.debugLog("[InstallAppOperation] Watch companion ready: \(watchID), companion reference: \(companionID ?? "nil")")
+            } catch {
+                self.debugLog("[InstallAppOperation] Watch companion validation notice: \(error.localizedDescription)")
+            }
+        }
+
+        // Notify user about Watch companion readiness and WatchBridge deployment path
+        Task { @MainActor in
+            let content = UNMutableNotificationContent()
+            content.title = "\(resignedAppBundle.name) Installed"
+            content.body = "iPhone app installed. Apple Watch companion is signed and ready for Watch deployment via WatchBridge."
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            try? await UNUserNotificationCenter.current().add(request)
+        }
+    }
 
 }

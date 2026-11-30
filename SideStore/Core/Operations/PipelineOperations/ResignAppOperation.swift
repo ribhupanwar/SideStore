@@ -113,6 +113,14 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
             let updatedAppExBundleId = appExtension.bundleIdentifier.replacingOccurrences(of: targetAppBundle.bundleIdentifier, with: bundleIdentifier)
             try self.prepare(appExtension, bundleID: updatedAppExBundleId, profiles: profiles, appexBundleIds: appexBundleIds)
         }
+
+        // Discover and prepare Watch companion applications and Watch extensions
+        let watchEntries = (try? WatchBundleGraphValidator.plan(iphoneApp: appBundleURL, finalPhoneID: finalBundleIdentifier)) ?? []
+        for entry in watchEntries {
+            let bundleURL = appBundleURL.appendingPathComponent(entry.relativePath)
+            guard let childBundle = ALTApplication(fileURL: bundleURL) else { continue }
+            try self.prepareWatchComponent(childBundle, entry: entry, profiles: profiles)
+        }
         
         return appBundleURL
     }
@@ -190,8 +198,73 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
     
     private func resignAppBundle(at fileURL: URL, team: ALTTeam, certificate: ALTCertificate, profiles: [ALTProvisioningProfile]) async throws -> URL {
         let signer = ALTSigner(team: team, certificate: certificate)
+
+        let bundleIdentifier = context.targetBundleIdentifier
+        let finalBundleIdentifier: String
+        if let profile = context.useMainProfile ? profiles.first : profiles.first(where: { $0.bundleIdentifier == bundleIdentifier }) {
+            finalBundleIdentifier = profile.bundleIdentifier
+        } else {
+            finalBundleIdentifier = bundleIdentifier
+        }
+
+        // 1. Discover all Watch entries
+        let watchEntries = (try? WatchBundleGraphValidator.plan(iphoneApp: fileURL, finalPhoneID: finalBundleIdentifier)) ?? []
+        let insideOutWatchEntries = WatchBundleGraphValidator.insideOutSigningOrder(entries: watchEntries.filter { $0.kind == .watchApp || $0.kind == .watchAppExtension })
+
+        // 2. Sign Watch extensions first, then Watch apps inside-out
+        for entry in insideOutWatchEntries {
+            let bundleURL = fileURL.appendingPathComponent(entry.relativePath)
+            self.debugLog("[ResignAppOperation] Signing nested Watch component inside-out: \(entry.relativePath) (\(entry.targetID))...")
+            try await signer.signApp(at: bundleURL, provisioningProfiles: profiles, progress: nil)
+        }
+
+        // 3. Sign the containing iPhone app bundle
+        self.debugLog("[ResignAppOperation] Signing main app bundle: \(fileURL.lastPathComponent)...")
         try await signer.signApp(at: fileURL, provisioningProfiles: profiles, progress: nil)
+
+        // 4. Verify all signatures, profile associations, and companion references
+        try self.verifySignedAppBundle(at: fileURL, targetID: finalBundleIdentifier, watchEntries: watchEntries)
+
         return fileURL
+    }
+
+    private func prepareWatchComponent(_ childBundle: ALTApplication,
+                                       entry: WatchBundleGraphValidator.Entry,
+                                       profiles: [String: ALTProvisioningProfile]) throws {
+        guard let profile = profiles[entry.targetID] else {
+            throw OperationError.missingProvisioningProfile(reason: "No provisioning profile found for Watch target '\(entry.targetID)'.")
+        }
+        guard let parser = try? InfoPlistParser(plistURL: childBundle.infoPlistURL) else {
+            throw OperationError.missingInfoPlist(reason: "Could not read Info.plist for Watch component '\(entry.targetID)'.")
+        }
+        let original = parser.rawDictionary as [String: Any]
+        let rewritten = try WatchBundleGraphValidator.rewrittenInfo(original, entry: entry, profileBundleID: profile.bundleIdentifier)
+        try InfoPlistParser(dictionary: rewritten).write(to: childBundle.infoPlistURL)
+
+        // Write embedded.mobileprovision
+        let profileURL = childBundle.fileURL.appendingPathComponent("embedded.mobileprovision")
+        try profile.data.write(to: profileURL)
+
+        // Remove old _CodeSignature for clean resigning
+        let codeSignatureURL = childBundle.fileURL.appendingPathComponent("_CodeSignature")
+        if FileManager.default.fileExists(atPath: codeSignatureURL.path) {
+            try? FileManager.default.removeItem(at: codeSignatureURL)
+        }
+    }
+
+    private func verifySignedAppBundle(at appURL: URL, targetID: String, watchEntries: [WatchBundleGraphValidator.Entry]) throws {
+        // Verify main app
+        try WatchBundleGraphValidator.verifySignedBundle(bundleURL: appURL, expectedBundleID: targetID)
+
+        // Verify each Watch component
+        for entry in watchEntries {
+            let bundleURL = appURL.appendingPathComponent(entry.relativePath)
+            try WatchBundleGraphValidator.verifySignedBundle(bundleURL: bundleURL,
+                                                            expectedBundleID: entry.targetID,
+                                                            expectedCompanionID: entry.companionID,
+                                                            expectedWatchAppID: entry.watchAppID)
+        }
+        self.debugLog("[ResignAppOperation] Verified signatures and profile associations for all \(1 + watchEntries.count) bundle(s) successfully.")
     }
     
     private func removeMissingAppExtensionReferences(from appBundle: ALTApplication) throws {
