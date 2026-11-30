@@ -30,6 +30,14 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
             throw OperationError.invalidParameters("FetchProvisioningProfilesOperation: context.targetAppBundle is nil")
         }
 
+        // Watch companions require distinct watchOS provisioning profiles and
+        // nested signing, which this operation does not yet provide. Reject
+        // before contacting Apple's developer portal or modifying App IDs.
+        // An iOS-only profile cannot authorize a watchOS companion.
+        if FileManager.default.fileExists(atPath: targetAppBundle.fileURL.appendingPathComponent("Watch").path) {
+            throw OperationError.invalidApp(reason: "This IPA contains an Apple Watch companion. SideStore cannot yet provision and sign watchOS bundles. No developer portal profiles were changed. Install with a supported Watch signing workflow until native Watch support is implemented.")
+        }
+
         let effectiveBundleId = self.context.targetBundleIdentifier
 
         let appExtensions = targetAppBundle.appExtensions
