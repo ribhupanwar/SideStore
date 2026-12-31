@@ -4,6 +4,12 @@ on:
     workflows: [Pull Request SideStore build]
     types: [completed]
 
+permissions:
+  contents: read
+  actions: read
+  issues: write
+  pull-requests: write
+
 jobs:
   artifacts-url-comments:
     name: add artifact links to pull request and related issues job
