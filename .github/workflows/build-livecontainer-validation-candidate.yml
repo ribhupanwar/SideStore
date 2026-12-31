@@ -1,0 +1,104 @@
+name: Build LiveContainer with validated SideStore candidate
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - build/livecontainer-healthkit-validation-combined
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: combined-healthkit-validation-candidate
+  cancel-in-progress: false
+jobs:
+  wait-for-sidestore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ribhupanwar/SideStore
+    steps:
+      - name: Require exact successful SideStore PR build
+        run: |
+          gh run watch 53011819820 --exit-status --interval 20
+          gh run view 53011819820 --json headSha,conclusion | jq -e '.headSha == "c8a9afd9757b03a2fe60cbd32ab72ef30282a791" and .conclusion == "success"'
+  package:
+    needs: wait-for-sidestore
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      scheme: LiveContainer
+      archive_path: archive
+    steps:
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+      - uses: actions/checkout@v6
+        with:
+          repository: ribhupanwar/LiveContainer
+          ref: 527ea7ec64b4a2ac9de4016cc7d20969a32e81f1
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          repository: ribhupanwar/SideStore
+          run-id: 53011819820
+          pattern: SideStore-*.ipa
+          path: ${{ runner.temp }}/validated-sidestore
+      - name: Validate and stage exactly one SideStore IPA
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, zipfile
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'validated-sidestore'
+          files = list(root.rglob('*.ipa'))
+          if len(files) != 1:
+              raise SystemExit(f'Expected one IPA from validated run, found {len(files)}')
+          p = files[0].resolve()
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert 'Payload/SideStore.app/Info.plist' in z.namelist()
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f'SIDESTORE_IPA={p}\n')
+              f.write(f'SIDESTORE_SHA256={hashlib.sha256(p.read_bytes()).hexdigest()}\n')
+          PY
+        shell: bash
+      - name: Archive unchanged LiveContainer source
+        run: xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
+      - name: Package through upstream workflow using the validated input
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('.github/build_github.sh')
+          source = path.read_text()
+          upstream = 'wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa'
+          if source.count(upstream) != 1:
+              raise SystemExit('Unexpected upstream packaging script; no fallback')
+          path.write_text(source.replace(upstream, 'cp "$SIDESTORE_IPA" SideStore.ipa'))
+          PY
+          sh .github/build_github.sh
+      - name: Verify combined IPA and record source revisions
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          p = pathlib.Path('LiveContainer+SideStore.ipa')
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert 'Payload/LiveContainer.app/Info.plist' in z.namelist()
+              assert 'Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Info.plist' in z.namelist()
+          pathlib.Path('build-provenance.json').write_text(json.dumps({
+              'livecontainer_commit': '527ea7ec64b4a2ac9de4016cc7d20969a32e81f1',
+              'sidestore_commit': 'c8a9afd9757b03a2fe60cbd32ab72ef30282a791',
+              'sidestore_run': 53011819820,
+              'sidestore_input_sha256': os.environ['SIDESTORE_SHA256'],
+              'combined_ipa_sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
+              'scope': 'Profile authorization validation only; physical device verification pending'
+          }, indent=2) + '\n')
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LiveContainer-SideStore-HealthKit-validation-candidate
+          path: |
+            LiveContainer+SideStore.ipa
+            build-provenance.json
+          if-no-files-found: error
