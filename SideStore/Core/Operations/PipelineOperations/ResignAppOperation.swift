@@ -124,6 +124,13 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         guard let profile = context.useMainProfile ? profiles.values.first : profiles[identifier] else {
             throw OperationError.missingProvisioningProfile(reason: "No provisioning profile found for identifier '\(identifier)'.")
         }
+        // Reject a HealthKit request unless the Apple-issued profile grants it.
+        // Do not fabricate entitlements or silently strip the requested capability.
+        let healthKitKey = "com.apple.developer.healthkit"
+        if (appBundle.entitlements[healthKitKey] as? Bool) == true,
+           (profile.entitlements[ALTEntitlement(rawValue: healthKitKey)] as? Bool) != true {
+            throw OperationError.missingProvisioningProfile(reason: "HealthKit was requested by this app, but the Apple-issued provisioning profile does not authorize it. Use a team/profile that grants HealthKit; no entitlement will be fabricated.")
+        }
         guard var parser = try? InfoPlistParser(plistURL: appBundle.infoPlistURL) else {
             throw OperationError.missingInfoPlist(reason: "Could not read Info.plist for bundle '\(identifier)'.")
         }
