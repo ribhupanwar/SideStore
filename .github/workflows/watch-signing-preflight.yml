@@ -1,0 +1,24 @@
+name: Watch signing preflight
+
+on:
+  push:
+    branches: [feat/healthkit-watch-signing]
+  pull_request:
+    paths:
+      - 'SideStore/Core/Operations/PipelineOperations/WatchSigningPreflight.swift'
+      - 'SideStore/Core/Operations/PipelineOperations/ResignAppOperation.swift'
+      - 'scripts/watch-signing-preflight/**'
+      - '.github/workflows/watch-signing-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run standalone Swift checks
+        run: |
+          swiftc SideStore/Core/Operations/PipelineOperations/WatchSigningPreflight.swift scripts/watch-signing-preflight/main.swift -o "$RUNNER_TEMP/watch-signing-preflight"
+          "$RUNNER_TEMP/watch-signing-preflight"

@@ -64,6 +64,17 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
             finalBundleIdentifier = bundleIdentifier
         }
         
+        // Stage-one Watch preflight: report the nested signing graph without
+        // editing an unsigned Watch bundle or claiming that it is provisioned.
+        if FileManager.default.fileExists(atPath: targetAppBundle.fileURL.appendingPathComponent("Watch").path) {
+            do {
+                let watchPlan = try WatchSigningPreflight.plan(iphoneApp: targetAppBundle.fileURL, finalPhoneID: finalBundleIdentifier)
+                self.debugLog("[WatchSigningPreflight] Found \(watchPlan.count) Watch bundle(s). Separate watchOS profiles and nested signing are still required.")
+            } catch {
+                self.debugLog("[WatchSigningPreflight] Unsupported or invalid Watch bundle graph: \(error.localizedDescription)")
+            }
+        }
+
         // Use customized bundle ID if applicable
         let openURL = InstalledApp.openAppURL(targetBundleIdentifier: finalBundleIdentifier)
         let fileURL = targetAppBundle.fileURL
@@ -123,6 +134,20 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         }
         guard let profile = context.useMainProfile ? profiles.values.first : profiles[identifier] else {
             throw OperationError.missingProvisioningProfile(reason: "No provisioning profile found for identifier '\(identifier)'.")
+        }
+        // HealthKit is granted by the Apple-issued profile, not by inserting
+        // an arbitrary entitlement. Stop a requested HealthKit install rather
+        // than silently stripping its capability during re-signing.
+        let healthKitKey = "com.apple.developer.healthkit"
+        var requestedEntitlements = context.customEntitlementsByBundleID[appBundle.bundleIdentifier] ?? appBundle.entitlements
+        for (key, value) in context.additionalEntitlements {
+            requestedEntitlements[key] = value
+        }
+        if WatchSigningPreflight.healthKitMissing(
+            requested: requestedEntitlements[healthKitKey],
+            granted: profile.entitlements[ALTEntitlement(rawValue: healthKitKey)]
+        ) {
+            throw OperationError.missingProvisioningProfile(reason: "HealthKit was requested by this app, but the Apple-issued provisioning profile does not authorize it. Use a team/profile that grants HealthKit; no entitlement will be fabricated.")
         }
         guard var parser = try? InfoPlistParser(plistURL: appBundle.infoPlistURL) else {
             throw OperationError.missingInfoPlist(reason: "Could not read Info.plist for bundle '\(identifier)'.")
