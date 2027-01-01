@@ -24,7 +24,7 @@ jobs:
           gh run view 53011819820 --json headSha,conclusion | jq -e '.headSha == "c8a9afd9757b03a2fe60cbd32ab72ef30282a791" and .conclusion == "success"'
   package:
     needs: wait-for-sidestore
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       scheme: LiveContainer
@@ -32,11 +32,11 @@ jobs:
     steps:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '27.2'
+          xcode-version: '26.2'
       - uses: actions/checkout@v6
         with:
-          repository: ribhupanwar/LiveContainer
-          ref: 527ea7ec64b4a2ac9de4016cc7d20969a32e81f1
+          repository: LiveContainer/LiveContainer
+          ref: 9e6197ddd64550d3a03fcfaead6dba5ca06fbe3a
           submodules: recursive
           persist-credentials: false
       - uses: actions/download-artifact@v8
@@ -80,14 +80,21 @@ jobs:
       - name: Verify combined IPA and record source revisions
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, zipfile
+          import hashlib, json, os, pathlib, plistlib, zipfile
           p = pathlib.Path('LiveContainer+SideStore.ipa')
           with zipfile.ZipFile(p) as z:
               assert z.testzip() is None
               assert 'Payload/LiveContainer.app/Info.plist' in z.namelist()
               assert 'Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Info.plist' in z.namelist()
+              host = plistlib.loads(z.read('Payload/LiveContainer.app/Info.plist'))
+              assert host['CFBundleShortVersionString'] == '3.8.19', 'Unexpected host version'
+              framework = 'Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/'
+              side = plistlib.loads(z.read(framework + 'Info.plist'))
+              assert b'HealthKit was requested by this app' in z.read(framework + side['CFBundleExecutable']), 'Validation diagnostic missing from packaged SideStore'
           pathlib.Path('build-provenance.json').write_text(json.dumps({
-              'livecontainer_commit': '527ea7ec64b4a2ac9de4016cc7d20969a32e81f1',
+              'livecontainer_commit': '9e6197ddd64550d3a03fcfaead6dba5ca06fbe3a',
+              'livecontainer_version': '3.8.19',
+              'runner': 'macos-15 / Xcode 26.2',
               'sidestore_commit': 'c8a9afd9757b03a2fe60cbd32ab72ef30282a791',
               'sidestore_run': 53011819820,
               'sidestore_input_sha256': os.environ['SIDESTORE_SHA256'],
