@@ -59,43 +59,68 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         
         var profiles = [effectiveBundleId: profile]
         
-        guard !self.context.useMainProfile, !appExtensions.isEmpty else {
-            self.setProgress(100)
-            self.debugLog("[FetchProvisioningProfiles] Total profiles prepared: \(profiles.count) -> keys: \(Array(profiles.keys))")
-            return profiles
-        }
-        
-        self.setProgress(50)
-        self.debugLog("[FetchProvisioningProfiles] Preparing profiles for \(appExtensions.count) app extensions...")
-        try await withThrowingTaskGroup(of: (String, ALTProvisioningProfile).self) { group in
-            for appExtension in appExtensions {
-                group.addTask {
-                    self.verboseLog("[FetchProvisioningProfiles] Preparing extension profile for \(appExtension.bundleIdentifier)...")
-                    let extProfile = try await self.provisionAndFetchProfile(for: appExtension, parentAppBundle: targetAppBundle, team: team)
-                    // Use customized bundle ID if applicable
-                    let updatedExtensionBundleId = appExtension.bundleIdentifier.replacingOccurrences(of: targetAppBundle.bundleIdentifier, with: effectiveBundleId)
-                    self.verboseLog("[FetchProvisioningProfiles] Extension profile prepared for \(updatedExtensionBundleId)")
-                    return (updatedExtensionBundleId, extProfile)
+        if !self.context.useMainProfile && !appExtensions.isEmpty {
+            self.setProgress(30)
+            self.debugLog("[FetchProvisioningProfiles] Preparing profiles for \(appExtensions.count) app extensions...")
+            try await withThrowingTaskGroup(of: (String, ALTProvisioningProfile).self) { group in
+                for appExtension in appExtensions {
+                    group.addTask {
+                        self.verboseLog("[FetchProvisioningProfiles] Preparing extension profile for \(appExtension.bundleIdentifier)...")
+                        let extProfile = try await self.provisionAndFetchProfile(for: appExtension, parentAppBundle: targetAppBundle, team: team)
+                        // Use customized bundle ID if applicable
+                        let updatedExtensionBundleId = appExtension.bundleIdentifier.replacingOccurrences(of: targetAppBundle.bundleIdentifier, with: effectiveBundleId)
+                        self.verboseLog("[FetchProvisioningProfiles] Extension profile prepared for \(updatedExtensionBundleId)")
+                        return (updatedExtensionBundleId, extProfile)
+                    }
                 }
-            }
-            
-            var completedCount = 0
-            let totalExtensions = appExtensions.count
-            let startProgress = self.progress.completedUnitCount
-            let endProgress: Int64 = 100
-            let range = endProgress - startProgress
-            
-            for try await (bundleId, extProfile) in group {
-                profiles[bundleId] = extProfile
-                self.debugLog("[FetchProvisioningProfiles] Added profile for extension bundle ID: \(bundleId)")
-                completedCount += 1
-                if range > 0 {
-                    let percent = startProgress + Int64(Double(completedCount) / Double(totalExtensions) * Double(range))
-                    self.setProgress(percent)
+                
+                var completedCount = 0
+                let totalExtensions = appExtensions.count
+                let startProgress = self.progress.completedUnitCount
+                let endProgress: Int64 = 60
+                let range = endProgress - startProgress
+                
+                for try await (bundleId, extProfile) in group {
+                    profiles[bundleId] = extProfile
+                    self.debugLog("[FetchProvisioningProfiles] Added profile for extension bundle ID: \(bundleId)")
+                    completedCount += 1
+                    if range > 0 {
+                        let percent = startProgress + Int64(Double(completedCount) / Double(totalExtensions) * Double(range))
+                        self.setProgress(percent)
+                    }
                 }
             }
         }
+
+        // Discover and provision Watch companion applications and Watch extensions
+        let watchPlan: [WatchBundleGraphValidator.Entry]
+        do {
+            let allEntries = try WatchBundleGraphValidator.plan(iphoneApp: targetAppBundle.fileURL, finalPhoneID: effectiveBundleId)
+            watchPlan = allEntries.filter { $0.kind == .watchApp || $0.kind == .watchAppExtension }
+        } catch {
+            self.debugLog("[FetchProvisioningProfiles] Watch bundle plan query note: \(error.localizedDescription)")
+            watchPlan = []
+        }
+
+        if !watchPlan.isEmpty {
+            self.setProgress(70)
+            self.debugLog("[FetchProvisioningProfiles] Discovered \(watchPlan.count) Watch component(s). Fetching watchOS provisioning profiles...")
+            for entry in watchPlan {
+                let bundleURL = targetAppBundle.fileURL.appendingPathComponent(entry.relativePath)
+                guard let watchBundle = ALTApplication(fileURL: bundleURL) else {
+                    self.debugLog("[FetchProvisioningProfiles] Warning: unable to load bundle at \(entry.relativePath)")
+                    continue
+                }
+                self.debugLog("[FetchProvisioningProfiles] Provisioning watch component '\(entry.targetID)' (type: \(entry.kind))...")
+                let watchProfile = try await self.provisionAndFetchWatchProfile(for: watchBundle,
+                                                                                targetID: entry.targetID,
+                                                                                team: team)
+                profiles[entry.targetID] = watchProfile
+                self.debugLog("[FetchProvisioningProfiles] Successfully acquired watchOS profile for \(entry.targetID)")
+            }
+        }
         
+        self.setProgress(100)
         self.debugLog("[FetchProvisioningProfiles] Total profiles prepared: \(profiles.count) -> keys: \(Array(profiles.keys))")
         return profiles
     }
@@ -187,6 +212,27 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         self.debugLog("[FetchProvisioningProfiles] Fetching provisioning profile from Apple for App ID \(groupAppID.bundleIdentifier)...")
         let profile = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: groupAppID, deviceType: DeveloperPortalProxy.currentDeviceType, team: team)
         self.debugLog("[FetchProvisioningProfiles] Provisioning profile fetched for \(groupAppID.bundleIdentifier) (Name: \(profile.name), Expiration: \(String(describing: profile.expirationDate)))")
+        return profile
+    }
+
+    private func provisionAndFetchWatchProfile(for watchBundle: ALTApplication,
+                                               targetID: String,
+                                               team: ALTTeam) async throws -> ALTProvisioningProfile {
+        let preferredName = self.sanitizeAppIDName(name: watchBundle.name, bundleIdentifier: targetID)
+        self.debugLog("[FetchProvisioningProfiles] Registering watch App ID '\(preferredName)' (\(targetID))...")
+        let appID = try await self.registerAppID(for: watchBundle, name: preferredName, bundleIdentifier: targetID, team: team)
+        
+        self.debugLog("[FetchProvisioningProfiles] Updating features for watch App ID \(appID.bundleIdentifier)...")
+        let updatedAppID = try await self.updateFeatures(for: appID, targetAppBundle: watchBundle, team: team)
+        
+        self.debugLog("[FetchProvisioningProfiles] Associating App Groups for watch App ID \(updatedAppID.bundleIdentifier)...")
+        let groupAppID = try await self.updateAppGroups(for: updatedAppID, targetAppBundle: watchBundle, team: team)
+
+        self.debugLog("[FetchProvisioningProfiles] Downloading watchOS team profile for \(groupAppID.bundleIdentifier)...")
+        let profile = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: groupAppID,
+                                                                                        isTeamProfile: true,
+                                                                                        subPlatform: "watchOS",
+                                                                                        team: team)
         return profile
     }
 }

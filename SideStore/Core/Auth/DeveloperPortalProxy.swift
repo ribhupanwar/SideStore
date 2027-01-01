@@ -185,6 +185,12 @@ public class DeveloperPortalProxy {
         return try await ALTAppleAPI.shared.downloadProvisioningProfile(for: appID, isTeamProfile: isTeamProfile, deviceType: deviceType, team: team, session: session)
     }
 
+    public func downloadProvisioningProfile(for appID: ALTAppID, isTeamProfile: Bool = true, subPlatform: String?, team: ALTTeam? = nil) async throws -> ALTProvisioningProfile {
+        let session = try await self.getSession()
+        let team = try await self.getTeam(team)
+        return try await ALTAppleAPI.shared.downloadProvisioningProfile(for: appID, isTeamProfile: isTeamProfile, subPlatform: subPlatform, team: team, session: session)
+    }
+
     public func downloadProvisioningProfile(for appID: ALTAppID, isTeamProfile: Bool = true, type: ALTProfileType, team: ALTTeam? = nil) async throws -> ALTProvisioningProfile {
         let session = try await self.getSession()
         let team = try await self.getTeam(team)
