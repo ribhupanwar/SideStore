@@ -8,7 +8,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: combined-healthkit-validation-candidate
+  group: combined-healthkit-validation-candidate-macos26
   cancel-in-progress: false
 jobs:
   wait-for-sidestore:
@@ -24,7 +24,7 @@ jobs:
           gh run view 53011819820 --json headSha,conclusion | jq -e '.headSha == "c8a9afd9757b03a2fe60cbd32ab72ef30282a791" and .conclusion == "success"'
   package:
     needs: wait-for-sidestore
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       scheme: LiveContainer
@@ -94,7 +94,7 @@ jobs:
           pathlib.Path('build-provenance.json').write_text(json.dumps({
               'livecontainer_commit': '9e6197ddd64550d3a03fcfaead6dba5ca06fbe3a',
               'livecontainer_version': '3.8.19',
-              'runner': 'macos-15 / Xcode 26.2',
+              'runner': 'macos-26 / Xcode 26.2',
               'sidestore_commit': 'c8a9afd9757b03a2fe60cbd32ab72ef30282a791',
               'sidestore_run': 53011819820,
               'sidestore_input_sha256': os.environ['SIDESTORE_SHA256'],
