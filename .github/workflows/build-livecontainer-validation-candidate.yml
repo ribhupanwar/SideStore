@@ -20,8 +20,8 @@ jobs:
     steps:
       - name: Require exact successful SideStore PR build
         run: |
-          gh run watch 53011819820 --exit-status --interval 20
-          gh run view 53011819820 --json headSha,conclusion | jq -e '.headSha == "c8a9afd9757b03a2fe60cbd32ab72ef30282a791" and .conclusion == "success"'
+          gh run watch 53236485134 --exit-status --interval 20
+          gh run view 53236485134 --json headSha,conclusion | jq -e '.headSha == "8c66b18b011e630c3664d49c138cbfeb6dc76a18" and .conclusion == "success"'
   package:
     needs: wait-for-sidestore
     runs-on: macos-26
@@ -43,7 +43,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           repository: ribhupanwar/SideStore
-          run-id: 53011819820
+          run-id: 53236485134
           pattern: SideStore-*.ipa
           path: ${{ runner.temp }}/validated-sidestore
       - name: Validate and stage exactly one SideStore IPA
@@ -91,12 +91,13 @@ jobs:
               framework = 'Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/'
               side = plistlib.loads(z.read(framework + 'Info.plist'))
               assert b'HealthKit was requested by this app' in z.read(framework + side['CFBundleExecutable']), 'Validation diagnostic missing from packaged SideStore'
+              assert b'release track could not be resolved in the installation context' in z.read(framework + side['CFBundleExecutable']), 'Core Data crash fix diagnostic missing'
           pathlib.Path('build-provenance.json').write_text(json.dumps({
               'livecontainer_commit': '9e6197ddd64550d3a03fcfaead6dba5ca06fbe3a',
               'livecontainer_version': '3.8.19',
               'runner': 'macos-26 / Xcode 26.2',
-              'sidestore_commit': 'c8a9afd9757b03a2fe60cbd32ab72ef30282a791',
-              'sidestore_run': 53011819820,
+              'sidestore_commit': '8c66b18b011e630c3664d49c138cbfeb6dc76a18',
+              'sidestore_run': 53236485134,
               'sidestore_input_sha256': os.environ['SIDESTORE_SHA256'],
               'combined_ipa_sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
               'scope': 'Profile authorization validation only; physical device verification pending'
