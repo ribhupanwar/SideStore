@@ -1,0 +1,146 @@
+name: Build standalone December 29 validation candidate
+
+on:
+  push:
+    branches:
+      - build/dec29-standalone-validation-fresh
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      short-commit: ${{ steps.version.outputs.short-commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set base version and record patched source
+        id: version
+        run: |
+          version='0.7.0-20261229.569+41ced8c'
+          rev=$(git rev-parse --short HEAD)
+          python3 scripts/ci/workflow.py set-marketing-version "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "short-commit=$rev" >> "$GITHUB_OUTPUT"
+          printf 'Upstream base: %s\nPatched source: %s\nDisplay version: %s\nBuild type: custom authorized-profile validation candidate\n' '41ced8cb3cad5d4499017b536a99a86bd9a80a9b' "$(git rev-parse HEAD)" "$version" > BUILD_PROVENANCE.txt
+          cat BUILD_PROVENANCE.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare Xcode 27.3 and Swift packages in iDroid
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+        with:
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+          prepare-swiftpm: "true"
+          # Local packages such as minimuxer also fetch binary targets.
+          enable-network: "true"
+
+      - name: Provide lowercase OpenSSL headers for RemotePairingKit
+        shell: bash
+        working-directory: ${{ steps.xcode.outputs.root }}/work
+        run: |
+          # The guest filesystem distinguishes <openssl/...> from <OpenSSL/...>.
+          headers=SourcePackages/artifacts/remotepairingkit/OpenSSL/OpenSSL.xcframework/ios-arm64/OpenSSL.framework/Headers
+          mkdir -p ci-include
+          ln -sfn "../$headers" ci-include/openssl
+          if [[ ! -f ci-include/openssl/ssl.h ]]; then
+            echo "::error::Missing iOS arm64 OpenSSL header at /work/$headers/ssl.h"
+            exit 1
+          fi
+          echo 'HEADER_SEARCH_PATHS = $(inherited) /work/ci-include' > openssl.xcconfig
+
+      - name: Cache guest build data
+        if: ${{ false }}
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.xcode.outputs.root }}/work/DerivedData
+            ${{ steps.xcode.outputs.root }}/private/var/root/Library/Caches/org.swift.swiftpm
+          key: idroid-27.3-${{ hashFiles('AltStore.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            idroid-27.3-${{ hashFiles('AltStore.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}-
+
+      - name: Archive SideStore for iOS
+        id: archive
+        shell: bash
+        env:
+          XCODE_RUNNER: ${{ steps.xcode.outputs.runner }}
+          ROOTFS: ${{ steps.xcode.outputs.root }}
+          IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+        run: |
+          mkdir -p build/logs
+          rm -rf AltStore/Resources/Icons.xcassets/Modern/*
+          "$XCODE_RUNNER" --root "$ROOTFS" --ikernel "$IKERNEL" --timeout 5400 \
+            -- /bin/bash -ec '
+              cd /work/workspace
+              make -B build XCODEBUILD_FLAGS="-destination generic/platform=iOS \
+                -xcconfig /work/openssl.xcconfig \
+                -derivedDataPath /work/DerivedData \
+                -clonedSourcePackagesDirPath /work/SourcePackages -skipPackageUpdates"
+            ' 2>&1 | tee build/logs/build.log
+
+      - name: Unmount guest workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"
+
+      - name: Sign and package IPA and debug symbols on Linux
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sudo apt-get install -y --no-install-recommends make zip unzip
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64
+          echo "8878c8fb918b4047df94e703346913ba92d5901054095e3d5b7dfa192f9a624e  $RUNNER_TEMP/bin/ldid" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/ldid"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          make fakesign ipa 2>&1 | tee -a build/logs/build.log
+          python3 scripts/ci/workflow.py ipa-bundle-id SideStore.ipa
+          test -d SideStore.xcarchive/dSYMs/SideStore.app.dSYM
+          zip -qr9 SideStore.dSYMs.zip SideStore.xcarchive/dSYMs
+          ipa=SideStore.ipa
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            ipa="SideStore-$VERSION.ipa"
+            mv SideStore.ipa "$ipa"
+          fi
+          echo "ipa=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Archive build logs
+        id: logs
+        if: "!cancelled() && steps.archive.outcome != 'skipped'"
+        env:
+          BUILD_LOG_ZIP_PASSWORD: ${{ secrets.BUILD_LOG_ZIP_PASSWORD }}
+        run: python3 scripts/ci/workflow.py encrypt-build
+
+      - uses: actions/upload-artifact@v7
+        if: "!cancelled() && steps.logs.outcome == 'success'"
+        with:
+          name: build-logs-${{ steps.version.outputs.version }}.zip
+          path: build-logs.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-${{ steps.version.outputs.version }}-validation-${{ steps.version.outputs.short-commit }}
+          path: |
+            ${{ steps.package.outputs.ipa }}
+            BUILD_PROVENANCE.txt
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-${{ steps.version.outputs.version }}-dSYMs.zip
+          path: SideStore.dSYMs.zip
+          if-no-files-found: error
+
