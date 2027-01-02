@@ -20,8 +20,8 @@ jobs:
     steps:
       - name: Require exact successful SideStore PR build
         run: |
-          gh run watch 53236485134 --exit-status --interval 20
-          gh run view 53236485134 --json headSha,conclusion | jq -e '.headSha == "8c66b18b011e630c3664d49c138cbfeb6dc76a18" and .conclusion == "success"'
+          gh run watch 53237334648 --exit-status --interval 20
+          gh run view 53237334648 --json headSha,conclusion | jq -e '.headSha == "49a1f1b49ee3fdbd3e225375f43ce9c972ccdbbb" and .conclusion == "success"'
   package:
     needs: wait-for-sidestore
     runs-on: macos-26
@@ -43,7 +43,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           repository: ribhupanwar/SideStore
-          run-id: 53236485134
+          run-id: 53237334648
           pattern: SideStore-*.ipa
           path: ${{ runner.temp }}/validated-sidestore
       - name: Validate and stage exactly one SideStore IPA
@@ -96,8 +96,8 @@ jobs:
               'livecontainer_commit': '9e6197ddd64550d3a03fcfaead6dba5ca06fbe3a',
               'livecontainer_version': '3.8.19',
               'runner': 'macos-26 / Xcode 26.2',
-              'sidestore_commit': '8c66b18b011e630c3664d49c138cbfeb6dc76a18',
-              'sidestore_run': 53236485134,
+              'sidestore_commit': '49a1f1b49ee3fdbd3e225375f43ce9c972ccdbbb',
+              'sidestore_run': 53237334648,
               'sidestore_input_sha256': os.environ['SIDESTORE_SHA256'],
               'combined_ipa_sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
               'scope': 'Profile authorization validation only; physical device verification pending'
