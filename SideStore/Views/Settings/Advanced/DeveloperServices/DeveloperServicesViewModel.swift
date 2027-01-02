@@ -171,13 +171,16 @@ class DeveloperServicesViewModel: ObservableObject {
         self.isActionLoading = true
         defer { self.isActionLoading = false }
         do {
+            let profile: ALTProvisioningProfile
             if let type = type {
-                _ = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: appID, type: type)
+                profile = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: appID, type: type)
             } else {
-                _ = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: appID, deviceType: DeveloperPortalProxy.currentDeviceType)
+                profile = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: appID, deviceType: DeveloperPortalProxy.currentDeviceType)
             }
+            // Keep the unmodified Apple-issued profile locally even when the portal list omits it.
+            try ProfileManager.shared.importProfile(data: profile.data)
             await self.fetchProfiles(presentingViewController: presentingViewController)
-            self.showToastMessage("Profile generated for '\(appID.name)'")
+            self.showToastMessage("Profile saved locally for '\(appID.name)'")
             return true
         } catch {
             debugLog("[DeveloperServices] downloadProfile failed: \(error)")
