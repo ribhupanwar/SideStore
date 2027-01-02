@@ -255,8 +255,13 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
                 installedApp.storeApp = storeAppInContext
                 
                 if let contextTrack = self.context.releaseTrack {
-                    // 1. If we downloaded a version with a known release track, overwrite the track record
-                    installedApp.releaseTrack = contextTrack
+                    // Relationships must use objects registered in the destination context.
+                    // Carry the object ID across contexts, then resolve locally before assigning.
+                    let trackID = contextTrack.objectID
+                    guard let localTrack = try backgroundContext.existingObject(with: trackID) as? ReleaseTrack else {
+                        throw OperationError.invalidParameters("InstallAppOperation: release track could not be resolved in the installation context.")
+                    }
+                    installedApp.releaseTrack = localTrack
                 } else if installedApp.releaseTrack == nil {
                     // 2. Backward compatibility: if track was empty, initialize it with the store's active track
                     if let trackEntity = storeAppInContext?.latestSupportedVersion?.releaseTrack {
